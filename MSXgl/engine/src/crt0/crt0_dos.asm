@@ -53,6 +53,13 @@ crt0_init:
 	call	SETRAM
 
 	di
+	; NOTE (2026-12-22): NAO reativar isso sem checar DOS_TPA primeiro.
+	; DOS_TPA (0x0006) esta a 0x0000 neste MSX-DOS2 + Memory Mapper (confirmado
+	; via debugger). "ld sp,(DOS_TPA)" carrega SP=0, que faz a pilha dar a volta
+	; (PUSH de SP=0 vira 0xFFFE) e destroi os vetores em baixa memoria -- pior
+	; que o problema original. Essa convencao e de crt0 MSX-DOS1 (Konamiman/
+	; Avelino 2004) e nao se aplica aqui. O SP herdado do COMMAND2.COM e o que
+	; deve ser usado.
 	; Set stack address at the top of free memory
 	; ld		sp, (DOS_TPA)
 

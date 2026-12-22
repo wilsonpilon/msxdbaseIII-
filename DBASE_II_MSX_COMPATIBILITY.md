@@ -24,7 +24,7 @@ Legenda: **Confirmado** = comportamento encontrado na fonte; **Parcial** = há e
 | Comando/área | Regra confirmada para MSX | Estado no projeto |
 |---|---|---|
 | `USE` | Abre ou fecha o arquivo ativo; o manual descreve extensão `.DBF` | `USE PESSOAL` e `USE ALUNOS` validados com DBF II no openMSX |
-| `CREATE` | Define estrutura por nome, tipo, tamanho e casas decimais; tipos listados: `C/N/L` | Pendente |
+| `CREATE` | Define estrutura por nome, tipo, tamanho e casas decimais; tipos listados: `C/N/L` | Implementado para DBF II (nucleo) e, como extensao, `TYPE III` para exportacao/interoperabilidade; `SET TYPE II/III` escolhe o padrao (II sem configuracao). Build/teste no openMSX pendentes |
 | `LIST`, `DISPLAY`, `GO`, `SKIP` | Referência do manual, cap. 6; navegação por registro físico/ordem ativa | `LIST`, `DISPLAY STRUCTURE`, `GO 6` e `DISPLAY` validados com DBF II (`PESSOAL` e `ALUNOS`); `SKIP` permanece validado com DBF III |
 | `DISPLAY FILES` | Extensão utilitária do projeto; não faz parte do conjunto oficial dBASE II | Sem padrão lista DBFs com contagem/data do cabeçalho; `LIKE` usa padrão literal; runtime com e sem correspondências validado no openMSX |
 | `APPEND` | Entrada interativa de um registro por vez; atualiza índices ativos | Formulário C/N/L DBF II testado no openMSX: navegação, correção de Numeric/Logical, campos vazios, cancelamento e gravação. Índices não implementados |

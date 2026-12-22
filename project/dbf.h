@@ -10,6 +10,12 @@
 #define DBF_MAX_RECLEN  256  // tamanho maximo do registro, em bytes (buffer estatico)
 #define DBF_NAME_LEN    11   // 10 caracteres + terminador
 
+// Versoes de arquivo aceitas por Dbf_Create e relatadas em Dbf.Version apos Dbf_Open.
+// DBF_VER_II e o formato nativo do nucleo MSX; DBF_VER_III e usado so para
+// exportacao/interoperabilidade (leitura sempre suportada, mutacao ainda nao).
+#define DBF_VER_II  0x02
+#define DBF_VER_III 0x03
+
 // Codigos de erro
 enum DbfError
 {
@@ -20,6 +26,7 @@ enum DbfError
 	DBF_ERR_LIMITS,      // excede DBF_MAX_FIELDS ou DBF_MAX_RECLEN
 	DBF_ERR_RANGE,       // numero de registro fora do arquivo
 	DBF_ERR_WRITE,       // falha ao gravar ou formato sem suporte a escrita
+	DBF_ERR_EXISTS,      // arquivo ja existe (CREATE nao sobrescreve)
 };
 
 typedef struct DbfField
@@ -80,6 +87,13 @@ u8 Dbf_SetDeleted(Dbf* db, const c8* path, bool deleted);
 
 // Remove fisicamente registros excluidos usando um arquivo temporario.
 u8 Dbf_Pack(Dbf* db, const c8* path);
+
+// Cria um arquivo DBF novo e vazio (0 registros) com os campos informados.
+// version deve ser DBF_VER_II ou DBF_VER_III. Falha se o arquivo ja existir
+// (DBF_ERR_EXISTS), se os campos excederem os limites da engine
+// (DBF_ERR_LIMITS) ou se a escrita falhar (DBF_ERR_WRITE; arquivo parcial
+// removido). Nao abre o arquivo criado; o chamador decide se usa Dbf_Open.
+u8 Dbf_Create(const c8* path, const DbfField* fields, u8 fieldCount, u8 version);
 
 // Move n registros (pode ser negativo). Passar do fim deixa Eof, antes do inicio Bof
 u8 Dbf_Skip(Dbf* db, i32 n);

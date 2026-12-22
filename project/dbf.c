@@ -13,8 +13,6 @@
 #define DBF_FIELD_SIZE   32
 #define DBF_II_HDR_SIZE  521
 #define DBF_II_FIELD_SIZE 16
-#define DBF_VER_II       0x02
-#define DBF_VER_III      0x03
 #define DBF_VER_III_MEMO 0x83
 #define DBF_HDR_END      0x0D
 #define DBF_PATH_MAX     80
@@ -717,6 +715,136 @@ u8 Dbf_Pack(Dbf* db, const c8* path)
 		return DBF_ERR_WRITE;
 	}
 	PFile_Delete(backupPath);
+	return DBF_OK;
+}
+
+// Grava o cabecalho fixo de 521 bytes do DBF II MSX: 8 bytes fixos, 32 slots
+// de 16 bytes (so os primeiros fieldCount sao reais; o resto e zero, com o
+// byte 0x0D marcando o fim da lista quando fieldCount < 32) e um byte final
+// que so vale 0x0D quando os 32 slots foram usados.
+static bool WriteHeaderII(u8 handle, const DbfField* fields, u8 fieldCount,
+	u16 recLen, const PlatformDate* date)
+{
+	u8 hdr[8];
+	hdr[0] = DBF_VER_II;
+	hdr[1] = 0;
+	hdr[2] = 0;
+	hdr[3] = date->Month;
+	hdr[4] = date->Day;
+	hdr[5] = date->Year;
+	hdr[6] = (u8)recLen;
+	hdr[7] = (u8)(recLen >> 8);
+	if (PFile_Write(handle, hdr, sizeof(hdr)) != sizeof(hdr))
+		return FALSE;
+
+	u8 desc[DBF_II_FIELD_SIZE];
+	for (u8 i = 0; i < fieldCount; i++)
+	{
+		for (u8 j = 0; j < DBF_II_FIELD_SIZE; j++)
+			desc[j] = 0;
+		for (u8 j = 0; fields[i].Name[j] && (j < 10); j++)
+			desc[j] = fields[i].Name[j];
+		desc[11] = fields[i].Type;
+		desc[12] = fields[i].Length;
+		desc[15] = fields[i].Decimals;
+		if (PFile_Write(handle, desc, DBF_II_FIELD_SIZE) != DBF_II_FIELD_SIZE)
+			return FALSE;
+	}
+
+	u8 zero[DBF_II_FIELD_SIZE];
+	for (u8 j = 0; j < DBF_II_FIELD_SIZE; j++)
+		zero[j] = 0;
+	if (fieldCount < DBF_MAX_FIELDS)
+		zero[0] = DBF_HDR_END;
+	u16 written = 8 + (u16)fieldCount * DBF_II_FIELD_SIZE;
+	while (written < DBF_II_HDR_SIZE - 1)
+	{
+		if (PFile_Write(handle, zero, DBF_II_FIELD_SIZE) != DBF_II_FIELD_SIZE)
+			return FALSE;
+		written += DBF_II_FIELD_SIZE;
+		zero[0] = 0; // 0x0D so no primeiro slot vazio, logo apos o ultimo campo real
+	}
+
+	u8 last = (fieldCount == DBF_MAX_FIELDS) ? DBF_HDR_END : 0;
+	return PFile_Write(handle, &last, 1) == 1;
+}
+
+// Grava o cabecalho dBASE III: 32 bytes fixos, um descritor de 32 bytes por
+// campo e um terminador 0x0D. Usado so para exportacao/interoperabilidade;
+// a engine ainda nao muta arquivos nesse formato.
+static bool WriteHeaderIII(u8 handle, const DbfField* fields, u8 fieldCount,
+	u16 recLen, const PlatformDate* date)
+{
+	u16 headerLen = DBF_HDR_SIZE + (u16)fieldCount * DBF_FIELD_SIZE + 1;
+	u8 hdr[DBF_HDR_SIZE];
+	for (u8 i = 0; i < DBF_HDR_SIZE; i++)
+		hdr[i] = 0;
+	hdr[0] = DBF_VER_III;
+	hdr[1] = date->Year;
+	hdr[2] = date->Month;
+	hdr[3] = date->Day;
+	hdr[8] = (u8)headerLen;
+	hdr[9] = (u8)(headerLen >> 8);
+	hdr[10] = (u8)recLen;
+	hdr[11] = (u8)(recLen >> 8);
+	if (PFile_Write(handle, hdr, DBF_HDR_SIZE) != DBF_HDR_SIZE)
+		return FALSE;
+
+	u8 desc[DBF_FIELD_SIZE];
+	for (u8 i = 0; i < fieldCount; i++)
+	{
+		for (u8 j = 0; j < DBF_FIELD_SIZE; j++)
+			desc[j] = 0;
+		for (u8 j = 0; fields[i].Name[j] && (j < 10); j++)
+			desc[j] = fields[i].Name[j];
+		desc[11] = fields[i].Type;
+		desc[16] = fields[i].Length;
+		desc[17] = fields[i].Decimals;
+		if (PFile_Write(handle, desc, DBF_FIELD_SIZE) != DBF_FIELD_SIZE)
+			return FALSE;
+	}
+
+	u8 terminator = DBF_HDR_END;
+	return PFile_Write(handle, &terminator, 1) == 1;
+}
+
+u8 Dbf_Create(const c8* path, const DbfField* fields, u8 fieldCount, u8 version)
+{
+	if ((fieldCount == 0) || (fieldCount > DBF_MAX_FIELDS))
+		return DBF_ERR_LIMITS;
+	if ((version != DBF_VER_II) && (version != DBF_VER_III))
+		return DBF_ERR_FORMAT;
+
+	u16 recLen = 1; // marca de exclusao
+	for (u8 i = 0; i < fieldCount; i++)
+		recLen += fields[i].Length;
+	if (recLen > DBF_MAX_RECLEN)
+		return DBF_ERR_LIMITS;
+
+	if (PathExists(path))
+		return DBF_ERR_EXISTS;
+
+	u8 handle = PFile_Create(path);
+	if (handle == PFILE_INVALID)
+		return DBF_ERR_WRITE;
+
+	PlatformDate date;
+	Platform_GetDate(&date);
+
+	bool ok = (version == DBF_VER_II)
+		? WriteHeaderII(handle, fields, fieldCount, recLen, &date)
+		: WriteHeaderIII(handle, fields, fieldCount, recLen, &date);
+
+	u8 eof = 0x1A;
+	if (ok)
+		ok = PFile_Write(handle, &eof, 1) == 1;
+
+	PFile_Close(handle);
+	if (!ok)
+	{
+		PFile_Delete(path);
+		return DBF_ERR_WRITE;
+	}
 	return DBF_OK;
 }
 

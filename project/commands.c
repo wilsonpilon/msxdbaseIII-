@@ -18,7 +18,7 @@
 
 // Area de trabalho unica por enquanto (SELECT/multiplas areas ficam para o Marco 7)
 static Dbf s_Db;
-static Dbf s_FileListDb;
+static Dbf s_FileListDb;  // tambem usada por CREATE como scratch de campos (s_FileListDb.Fields)
 static c8  s_DbName[NAME_MAX_LEN + 5];  // nome + ".DBF"
 static bool s_Quit;
 static bool s_DeletedOn;
@@ -26,6 +26,7 @@ static bool s_ColonOn;
 static bool s_ConfirmOn;
 static bool s_MsxOn;
 static bool s_HelpScreen;
+static u8   s_DbfType;  // DBF_VER_II ou DBF_VER_III; default definido em Command_Init
 
 //=============================================================================
 // AUXILIARES DE PARSING
@@ -121,6 +122,7 @@ static void PrintError(u8 err)
 	case DBF_ERR_LIMITS: Console_Print("*** DBF excede os limites (campos ou tamanho do registro)\n"); break;
 	case DBF_ERR_RANGE:  Console_Print("*** Registro fora do arquivo\n"); break;
 	case DBF_ERR_WRITE:  Console_Print("*** Falha de escrita ou formato sem suporte para mutacao\n"); break;
+	case DBF_ERR_EXISTS: Console_Print("*** Arquivo ja existe; apague-o ou escolha outro nome\n"); break;
 	}
 }
 
@@ -508,8 +510,30 @@ static void Cmd_Set(const c8* args)
 		Console_SetColor(15, s_MsxOn ? 1 : 0);
 		Console_Print(s_MsxOn ? "SET MSX ON\n" : "SET MSX OFF\n");
 	}
+	else if ((wlen > 0) && WordIs(word, wlen, "TYPE"))
+	{
+		const c8* mode;
+		u8 modeLen = NextWord(&args, &mode);
+		const c8* extra;
+		if ((NextWord(&args, &extra) > 0) || ((modeLen != 2) && (modeLen != 3)))
+		{
+			Console_Print("*** Uso: SET TYPE II|III\n");
+			return;
+		}
+		if ((modeLen == 2) && WordIs(mode, modeLen, "II"))
+			s_DbfType = DBF_VER_II;
+		else if ((modeLen == 3) && WordIs(mode, modeLen, "III"))
+			s_DbfType = DBF_VER_III;
+		else
+		{
+			Console_Print("*** Uso: SET TYPE II|III\n");
+			return;
+		}
+		Console_Print("SET TYPE ");
+		Console_Print((s_DbfType == DBF_VER_III) ? "III\n" : "II\n");
+	}
 	else
-		Console_Print("*** SET: opcao desconhecida (COLOR, DELETED, COLON, CONFIRM, HELP, MSX)\n");
+		Console_Print("*** SET: opcao desconhecida (COLOR, DELETED, COLON, CONFIRM, HELP, MSX, TYPE)\n");
 }
 
 static void Cmd_Ver(const c8* args)
@@ -537,6 +561,31 @@ static void Cmd_Ver(const c8* args)
 		Console_Print("Memory Mapper: nao encontrado\n");
 }
 
+// Copia o nome em maiusculas e acrescenta .DBF se nao houver extensao.
+// out deve ter espaco para NAME_MAX_LEN + 5 bytes. FALSE se o nome exceder NAME_MAX_LEN.
+static bool BuildDbName(const c8* word, u8 wlen, c8* out)
+{
+	if (wlen > NAME_MAX_LEN)
+		return FALSE;
+	bool hasExt = FALSE;
+	for (u8 i = 0; i < wlen; i++)
+	{
+		out[i] = Upper(word[i]);
+		if (word[i] == '.')
+			hasExt = TRUE;
+	}
+	out[wlen] = 0;
+	if (!hasExt)
+	{
+		out[wlen++] = '.';
+		out[wlen++] = 'D';
+		out[wlen++] = 'B';
+		out[wlen++] = 'F';
+		out[wlen] = 0;
+	}
+	return TRUE;
+}
+
 // USE [arquivo]  -  sem argumento fecha o banco
 static void Cmd_Use(const c8* args)
 {
@@ -548,28 +597,10 @@ static void Cmd_Use(const c8* args)
 		Dbf_Close(&s_Db);
 		return;
 	}
-	if (wlen > NAME_MAX_LEN)
+	if (!BuildDbName(word, wlen, s_DbName))
 	{
 		Console_Print("*** Nome muito longo\n");
 		return;
-	}
-
-	// Copia o nome em maiusculas e acrescenta .DBF se nao houver extensao
-	bool hasExt = FALSE;
-	for (u8 i = 0; i < wlen; i++)
-	{
-		s_DbName[i] = Upper(word[i]);
-		if (word[i] == '.')
-			hasExt = TRUE;
-	}
-	s_DbName[wlen] = 0;
-	if (!hasExt)
-	{
-		s_DbName[wlen++] = '.';
-		s_DbName[wlen++] = 'D';
-		s_DbName[wlen++] = 'B';
-		s_DbName[wlen++] = 'F';
-		s_DbName[wlen] = 0;
 	}
 
 	u8 err = Dbf_Open(&s_Db, s_DbName);
@@ -580,6 +611,182 @@ static void Cmd_Use(const c8* args)
 	}
 	Console_PrintNum(s_Db.RecCount);
 	Console_Print(" registro(s)\n");
+}
+
+// Pergunta tipo, tamanho e decimais de um campo e preenche f (exceto Name).
+static void ReadFieldTypeLenDec(DbfField* f)
+{
+	c8 fieldType;
+	for (;;)
+	{
+		Console_Print("  Tipo (C/N/L): ");
+		c8 typeBuf[2];
+		Console_ReadLine(typeBuf, sizeof(typeBuf), 0);
+		fieldType = Upper(typeBuf[0]);
+		if ((fieldType == 'C') || (fieldType == 'N') || (fieldType == 'L'))
+			break;
+		Console_Print("*** Tipo invalido\n");
+	}
+
+	u8 length = 1;
+	u8 decimals = 0;
+	if (fieldType != 'L')
+	{
+		u8 maxLength = (fieldType == 'C') ? 254 : 20;
+		for (;;)
+		{
+			Console_Print("  Tamanho (1-");
+			Console_PrintNum(maxLength);
+			Console_Print("): ");
+			c8 lenBuf[5];
+			u8 llen = Console_ReadLine(lenBuf, sizeof(lenBuf), 0);
+			i32 v;
+			if (ParseInt(lenBuf, llen, &v) && (v >= 1) && (v <= maxLength))
+			{
+				length = (u8)v;
+				break;
+			}
+			Console_Print("*** Tamanho invalido\n");
+		}
+	}
+	if (fieldType == 'N')
+	{
+		u8 maxDecimals = (length >= 2) ? (u8)(length - 2) : 0;
+		for (;;)
+		{
+			Console_Print("  Decimais (0-");
+			Console_PrintNum(maxDecimals);
+			Console_Print("): ");
+			c8 decBuf[4];
+			u8 dlen = Console_ReadLine(decBuf, sizeof(decBuf), 0);
+			i32 v;
+			if ((dlen == 0)
+				|| (ParseInt(decBuf, dlen, &v) && (v >= 0) && ((u8)v <= maxDecimals)))
+			{
+				decimals = (dlen == 0) ? 0 : (u8)v;
+				break;
+			}
+			Console_Print("*** Decimais invalidos\n");
+		}
+	}
+
+	f->Type = fieldType;
+	f->Length = length;
+	f->Decimals = decimals;
+}
+
+// CREATE arquivo [TYPE II|III]  -  define a estrutura campo a campo e grava
+// um DBF vazio (0 registros). Sem TYPE, usa o padrao de SET TYPE (II por
+// padrao do programa). Ao terminar, abre o arquivo criado como banco atual.
+static void Cmd_Create(const c8* args)
+{
+	const c8* word;
+	u8 wlen = NextWord(&args, &word);
+	if (wlen == 0)
+	{
+		Console_Print("*** Uso: CREATE arquivo [TYPE II|III]\n");
+		return;
+	}
+	c8 name[NAME_MAX_LEN + 5];
+	if (!BuildDbName(word, wlen, name))
+	{
+		Console_Print("*** Nome muito longo\n");
+		return;
+	}
+
+	u8 type = s_DbfType;
+	wlen = NextWord(&args, &word);
+	if (wlen > 0)
+	{
+		if (!WordIs(word, wlen, "TYPE"))
+		{
+			Console_Print("*** Uso: CREATE arquivo [TYPE II|III]\n");
+			return;
+		}
+		const c8* mode;
+		u8 modeLen = NextWord(&args, &mode);
+		const c8* extra;
+		if ((NextWord(&args, &extra) > 0) || ((modeLen != 2) && (modeLen != 3)))
+		{
+			Console_Print("*** Uso: CREATE arquivo TYPE II|III\n");
+			return;
+		}
+		if ((modeLen == 2) && WordIs(mode, modeLen, "II"))
+			type = DBF_VER_II;
+		else if ((modeLen == 3) && WordIs(mode, modeLen, "III"))
+			type = DBF_VER_III;
+		else
+		{
+			Console_Print("*** Uso: CREATE arquivo TYPE II|III\n");
+			return;
+		}
+	}
+
+	Console_Print("Definindo estrutura de ");
+	Console_Print(name);
+	Console_Print(" (");
+	Console_Print((type == DBF_VER_III) ? "III" : "II");
+	Console_Print(")\n");
+	Console_Print("Nome do campo (Enter para terminar):\n");
+
+	// Reaproveita o buffer de campos de s_FileListDb como rascunho: nao ha
+	// RAM de sobra em pagina 3 para outro array estatico de 32 campos, e
+	// DISPLAY FILES nunca roda ao mesmo tempo que CREATE.
+	DbfField* fields = s_FileListDb.Fields;
+	u8 fieldCount = 0;
+	while (fieldCount < DBF_MAX_FIELDS)
+	{
+		Console_Print("Campo ");
+		Console_PrintNum(fieldCount + 1);
+		Console_Print(": ");
+		c8 nameBuf[DBF_NAME_LEN];
+		u8 n = Console_ReadLine(nameBuf, sizeof(nameBuf), 0);
+		if (n == 0)
+			break;
+		if ((Upper(nameBuf[0]) < 'A') || (Upper(nameBuf[0]) > 'Z'))
+		{
+			Console_Print("*** Nome de campo deve comecar com uma letra\n");
+			continue;
+		}
+
+		DbfField* f = &fields[fieldCount];
+		ReadFieldTypeLenDec(f);
+
+		u8 i = 0;
+		while (nameBuf[i] && (i < DBF_NAME_LEN - 1))
+		{
+			f->Name[i] = Upper(nameBuf[i]);
+			i++;
+		}
+		f->Name[i] = 0;
+		fieldCount++;
+	}
+
+	if (fieldCount == 0)
+	{
+		Console_Print("*** Estrutura vazia; CREATE cancelado\n");
+		return;
+	}
+
+	u8 err = Dbf_Create(name, fields, fieldCount, type);
+	if (err != DBF_OK)
+	{
+		PrintError(err);
+		return;
+	}
+
+	Console_Print("Arquivo criado: ");
+	Console_Print(name);
+	Console_NewLine();
+	if (type == DBF_VER_III)
+		Console_Print("Nota: mutacoes (APPEND/REPLACE/DELETE/...) ainda nao tem suporte a DBF III.\n");
+
+	for (u8 i = 0; name[i]; i++)
+		s_DbName[i] = name[i];
+	s_DbName[Len(name)] = 0;
+	err = Dbf_Open(&s_Db, s_DbName);
+	if (err == DBF_OK)
+		Console_Print("Arquivo aberto como banco atual.\n");
 }
 
 // LIST [STRUCTURE] - todos os registros, com pausa a cada tela
@@ -670,7 +877,7 @@ static void DisplayDbfFiles(void)
 		Console_Print("*** Nenhum arquivo .DBF no diretorio atual\n");
 		return;
 	}
-	Console_Print("Arquivo de dados      # Registros         Ultima data\n");
+	Console_Print("Arquivo de dados      Tipo   # Registros        Ultima data\n");
 	do
 	{
 		PrintFileName83(entry.Name);
@@ -678,6 +885,9 @@ static void DisplayDbfFiles(void)
 		Dbf_Init(&s_FileListDb);
 		if (Dbf_Open(&s_FileListDb, entry.Name) == DBF_OK)
 		{
+			// 0x83 e dBASE III com memo; os dois contam como "III" aqui
+			Console_Print(((s_FileListDb.Version & 0x7F) == DBF_VER_III) ? "III" : "II ");
+			PrintSpaces(4);
 			u32 count = s_FileListDb.RecCount;
 			for (u32 divisor = 100000; divisor; divisor /= 10)
 				Console_PutChar('0' + (u8)((count / divisor) % 10));
@@ -688,6 +898,8 @@ static void DisplayDbfFiles(void)
 		}
 		else
 		{
+			Console_Print("?? ");
+			PrintSpaces(4);
 			Console_Print("------");
 			PrintSpaces(15);
 			PrintDate(entry.Day, entry.Month, entry.Year);
@@ -1956,6 +2168,7 @@ typedef struct Command
 static const Command s_Commands[] =
 {
 	{ "USE",     Cmd_Use,     "USE [arquivo]            abre/fecha um .DBF" },
+	{ "CREATE",  Cmd_Create,  "CREATE arquivo [TYPE II|III]  define estrutura e cria .DBF" },
 	{ "LIST",    Cmd_List,    "LIST [STRUCTURE]         lista os registros" },
 	{ "DISPLAY", Cmd_Display, "DISPLAY [FILES [LIKE padrao] | STRUCTURE | ALL]" },
 	{ "GO",      Cmd_Go,      "GO TOP|BOTTOM|n          move o ponteiro" },
@@ -1968,7 +2181,7 @@ static const Command s_Commands[] =
 	{ "RECALL",  Cmd_Recall,  "RECALL                   recupera registro atual" },
 	{ "PACK",    Cmd_Pack,    "PACK                     remove registros excluidos" },
 	{ "CLEAR",   Cmd_Clear,   "CLEAR                    limpa a tela" },
-	{ "SET",     Cmd_Set,     "SET COLOR|DELETED|COLON|CONFIRM|HELP|MSX ..." },
+	{ "SET",     Cmd_Set,     "SET COLOR|DELETED|COLON|CONFIRM|HELP|MSX|TYPE ..." },
 	{ "COLOR",   Cmd_Color,   0 },
 	{ "VER",     Cmd_Ver,     "VER                      versao e memoria" },
 	{ "HELP",    Cmd_Help,    "HELP                     esta lista" },
@@ -2066,6 +2279,7 @@ void Command_Init(void)
 	s_ConfirmOn = TRUE;
 	s_MsxOn = FALSE;
 	s_HelpScreen = FALSE;
+	s_DbfType = DBF_VER_II;  // sem SET TYPE, CREATE grava 100% em dBASE II
 	Console_SetColor(15, 0);
 }
 
